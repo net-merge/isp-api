@@ -1,25 +1,29 @@
 # isp-api
 
-Which internet provider (ISP) and country an IP address (IPv4 or IPv6) belongs to. Free, no key, no sign-up, no
+Which internet provider (ISP), country and city an IP address (IPv4 or IPv6) belongs to. Free, no key, no sign-up, no
 logs. Open source (MIT).
 
 ```
 $ curl https://isp-api.net-merge.org/
-{"ip":"49.36.1.2","asn":55836,"name":"Reliance Jio Infocomm Limited","short":"Jio","country":"IN","country_name":"India"}
+{"ip":"59.144.1.1","asn":9498,"name":"Bharti Airtel Limited","short":"Airtel","country":"IN","country_name":"India",
+ "region":"Tamil Nadu","city":"Chennai","latitude":13.0827,"longitude":80.2707}
 
 $ curl https://isp-api.net-merge.org/2a00:1450:4001:80b::200e
-{"ip":"2a00:1450:4001:80b::200e","asn":15169,"name":"Google LLC","short":"Google","country":"DE","country_name":"Germany"}
+{"ip":"2a00:1450:4001:80b::200e","asn":15169,"name":"Google LLC","short":"Google","country":"DE","country_name":"Germany",
+ "region":"Hesse","city":"Frankfurt am Main","latitude":50.1109,"longitude":8.68213}
 ```
 
 | Request | Answer |
 |---|---|
 | `GET /` | the provider of the address asking |
 | `GET /<IPv4 or IPv6>` | the provider of that address |
-| `GET /healthz` | `{"ok":true,"ranges":489858,"countries":711225,"updated":"2026-12-10"}` |
+| `GET /healthz` | `{"ok":true,"ranges":489858,"countries":711225,"cities":7524257,"updated":"2026-12-10"}` |
 
 Fields: `asn` (the network's AS number), `name` (the registered organisation), `short` (the name people use),
-`country` (ISO 3166 code) and `country_name` (in English). A field nobody knows is `null`. IPv6 addresses work the same way
-in the path. The service itself is reachable over IPv4 only for now, so `GET /` answers for your IPv4 address. The location is the country only; city-level data is not offered.
+`country` (ISO 3166 code), `country_name` (in English), and `region`, `city`, `latitude`, `longitude`: where the
+network is, to city level, not where a person is. A field nobody knows is `null`; city fields are `null` for the
+first minute after a start while that table loads. IPv6 addresses work the same way
+in the path. The service itself is reachable over IPv4 only for now, so `GET /` answers for your IPv4 address.
 Errors are JSON too: `400` not an address, `404` private address or nothing known about it, `429` more than 120
 requests a minute from one address (`retry-after: 60`), `503` the table is still loading. Every answer allows
 any origin (CORS), so a web page can call it.
@@ -40,10 +44,13 @@ for the server and keeps the API free.
 
 ## Data
 
-[IP to ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) and
-[IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) by [DB-IP.com](https://db-ip.com), licensed
+[IP to ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite),
+[IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) and
+[IP to City Lite](https://db-ip.com/db/download/ip-to-city-lite) by [DB-IP.com](https://db-ip.com), licensed
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). DB-IP publishes them monthly; the server checks every hour
-and downloads a new file once its copy is a week old. Every answer carries an `x-data-source` header with this
+and downloads a new file once its copy is a week old. The city file (85 MB, 7.5 million ranges) is turned into a
+compact binary file by a short-lived child process (`src/city-build.ts`), so the server never holds the text, and a
+restart reads the binary file in about a second. Every answer carries an `x-data-source` header with this
 credit.
 
 ## Run it
@@ -79,7 +86,8 @@ Every lookup is a binary search in memory, so there is no cache: there is nothin
 | same, with a Valkey cache in front | random addresses, mostly misses | 12,100 | 5.3 ms |
 
 A Valkey or Redis cache gains nothing when it hits and costs a third of the speed when it misses. Memory: about
-100 MB on Linux, with the whole table loaded (2026-12-10).
+100 MB on Linux with the provider table; the city table adds about 200 MB to 300 MB, with all three tables loaded the
+speed is the same (2026-12-10).
 
 ## License
 

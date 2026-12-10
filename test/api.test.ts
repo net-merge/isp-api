@@ -3,7 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clientAddr } from "../src/client";
-import { Data, Kept, sources } from "../src/data";
+import { buildCityFile, CityKept, Data, Kept, sources } from "../src/data";
+import { CityTable, parseCity, readCityFile } from "../src/city";
 import { handler } from "../src/server";
 import { CountryTable, IspTable, isPublic, parseAddr, providerName, shortName } from "../src/table";
 
@@ -18,11 +19,21 @@ const CSV = [
 
 const COUNTRIES = ["0.0.0.0,0.255.255.255,ZZ", "1.0.0.0,1.0.0.255,AU", "49.32.0.0,49.47.255.255,IN", "59.144.0.0,59.145.255.255,IN", "5.0.0.0,5.0.0.255,DE", "2401:4900::,2401:4900:ffff:ffff:ffff:ffff:ffff:ffff,IN"].join("\n");
 
-function data(): Data {
+const CITIES = [
+  "0.0.0.0,0.255.255.255,ZZ,ZZ,,,0,0",
+  '49.32.0.0,49.47.255.255,AS,IN,Maharashtra,"Navi Mumbai",19.1258,73.0004',
+  '59.144.0.0,59.145.255.255,AS,IN,"Tamil Nadu",Chennai,13.0827,80.2707',
+  '73.0.0.0,73.255.255.255,NA,US,Colorado,"Denver, ""Mile High""",39.7392,-104.9903',
+  "2401:4900:20::,2401:4900:23:ffff:ffff:ffff:ffff:ffff,AS,IN,Bihar,Patna,25.5819,85.0818",
+].join("\n");
+const gz = (s: string) => Bun.gzipSync(new TextEncoder().encode(s));
+
+async function data(): Promise<Data> {
   const d = new Data("");
   d.asn.table = IspTable.parse(CSV);
   d.asn.loadedAt = Date.UTC(2026, 11, 1);
   d.country.table = CountryTable.parse(COUNTRIES);
+  d.city.table = new CityTable(await parseCity(gz(CITIES)));
   return d;
 }
 
@@ -73,6 +84,45 @@ describe("table", () => {
   });
 });
 
+describe("cities", () => {
+  test("IPv4 and IPv6 ranges, quoted names, unknown left out", async () => {
+    const t = new CityTable(await parseCity(gz(CITIES)));
+    expect(t.size).toBe(4);
+    expect(t.lookup4(59 * 2 ** 24 + 144 * 2 ** 16 + 1)?.city).toBe("Chennai");
+    expect(t.lookup4(5)).toBeNull(); // 0.0.0.5: ZZ
+    expect(t.lookup6(0x24014900, 0x00210000)).toMatchObject({ city: "Patna", latitude: 25.5819 });
+    expect(t.lookup6(0x24014900, 0x00240000)).toBeNull();
+  });
+  test("built in a child process into a binary file, and read back the same", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "isp-api-bin-"));
+    await Bun.write(join(dir, "c.csv.gz"), gz(CITIES));
+    await buildCityFile(join(dir, "c.csv.gz"), join(dir, "c.bin"));
+    const t = await readCityFile(join(dir, "c.bin"));
+    expect(t.size).toBe(4);
+    expect(t.lookup4(73 * 2 ** 24 + 5)).toMatchObject({ region: "Colorado", city: 'Denver, "Mile High"', longitude: -104.9903 });
+    expect(t.lookup6(0x24014900, 0x00210000)?.city).toBe("Patna");
+    expect(buildCityFile(join(dir, "missing.gz"), join(dir, "x.bin"))).rejects.toThrow();
+  });
+  test("an unsorted file is refused, so lookups never go wrong quietly", async () => {
+    expect(async () => new CityTable(await parseCity(gz(CITIES.split("\n").reverse().join("\n"))))).toThrow();
+  });
+  test("stored, reloaded at start, and a broken download keeps the table", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "isp-api-city-"));
+    const big = Array.from({ length: 1200 }, (_, i) => `11.${i >> 8}.${i & 255}.0,11.${i >> 8}.${i & 255}.255,EU,DE,Berlin,Berlin,52.5,13.4`).join("\n");
+    let body = gz(big);
+    const fake = (async () => new Response(body)) as unknown as typeof fetch;
+    const c = new CityKept(dir, fake);
+    await c.refresh();
+    expect(c.table.lookup4(11 * 2 ** 24 + 5)?.city).toBe("Berlin");
+    body = gz("garbage");
+    await c.refresh(Date.now() + 8 * 24 * 3600 * 1000);
+    expect(c.table.size).toBe(1200);
+    const again = new CityKept(dir, fake);
+    await again.refresh();
+    expect(again.table.size).toBe(1200);
+  });
+});
+
 describe("client address", () => {
   test("behind Cloudflare and a proxy: the first address that is not ours", () => {
     expect(clientAddr("6.6.6.6, 49.36.1.2, 162.158.1.1", "6.6.6.6", "10.0.0.2", true)).toEqual(parseAddr("49.36.1.2"));
@@ -86,17 +136,23 @@ describe("http", () => {
   const get = (h: ReturnType<typeof handler>, path: string, peer = "49.36.1.2", init: RequestInit = {}) => h(new Request("http://x" + path, init), peer);
 
   test("the caller's own provider, and any address", async () => {
-    const h = handler({ data: data(), trustProxy: false });
-    expect(await get(h, "/").json()).toEqual({ ip: "49.36.1.2", asn: 55836, name: "Reliance Jio Infocomm Limited", short: "Jio", country: "IN", country_name: "India" });
-    expect(await get(h, "/5.0.0.1").json()).toEqual({ ip: "5.0.0.1", asn: null, name: null, short: null, country: "DE", country_name: "Germany" });
+    const h = handler({ data: await data(), trustProxy: false });
+    expect(await get(h, "/").json()).toEqual({
+      ip: "49.36.1.2", asn: 55836, name: "Reliance Jio Infocomm Limited", short: "Jio", country: "IN", country_name: "India",
+      region: "Maharashtra", city: "Navi Mumbai", latitude: 19.1258, longitude: 73.0004,
+    });
+    expect(await get(h, "/5.0.0.1").json()).toEqual({
+      ip: "5.0.0.1", asn: null, name: null, short: null, country: "DE", country_name: "Germany", region: null, city: null, latitude: null, longitude: null,
+    });
+    expect(await get(h, "/73.1.2.3").json()).toMatchObject({ city: 'Denver, "Mile High"', region: "Colorado" });
     expect(await get(h, "/59.144.1.1").json()).toMatchObject({ asn: 9498, short: "Airtel" });
-    expect(await get(h, "/2401:4900:21::5").json()).toMatchObject({ ip: "2401:4900:21::5", asn: 45609, country: "IN" });
+    expect(await get(h, "/2401:4900:21::5").json()).toMatchObject({ ip: "2401:4900:21::5", asn: 45609, country: "IN", city: "Patna" });
     const r = get(h, "/");
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
     expect(r.headers.get("x-data-source")).toContain("DB-IP");
   });
   test("errors", async () => {
-    const h = handler({ data: data(), trustProxy: false });
+    const h = handler({ data: await data(), trustProxy: false });
     expect(get(h, "/nope").status).toBe(400);
     expect(get(h, "/192.168.1.1").status).toBe(404);
     expect(get(h, "/1.0.1.0").status).toBe(404);
@@ -105,8 +161,8 @@ describe("http", () => {
     expect(get(h, "/9.9.9.9").status).toBe(404); // nothing known
     expect(get(h, "/healthz").status).toBe(200);
   });
-  test("rate limit per client", () => {
-    const h = handler({ data: data(), trustProxy: false, perMinute: 3 });
+  test("rate limit per client", async () => {
+    const h = handler({ data: await data(), trustProxy: false, perMinute: 3 });
     const codes = [1, 2, 3, 4].map(() => get(h, "/", "1.0.0.9").status);
     expect(codes).toEqual([200, 200, 200, 429]);
     expect(get(h, "/", "1.0.0.10").status).toBe(200); // someone else

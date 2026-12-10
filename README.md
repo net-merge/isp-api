@@ -18,13 +18,17 @@ $ curl https://isp-api.net-merge.org/2a00:1450:4001:80b::200e
 | `GET /healthz` | `{"ok":true,"ranges":489858,"countries":711225,"updated":"2026-12-10"}` |
 
 Fields: `asn` (the network's AS number), `name` (the registered organisation), `short` (the name people use),
-`country` (ISO 3166 code) and `country_name` (in English). A field nobody knows is `null`. IPv6 works the same way:
-ask over IPv6, or put an IPv6 address in the path. The location is the country only; city-level data is not offered.
+`country` (ISO 3166 code) and `country_name` (in English). A field nobody knows is `null`. IPv6 addresses work the same way
+in the path. The service itself is reachable over IPv4 only for now, so `GET /` answers for your IPv4 address. The location is the country only; city-level data is not offered.
 Errors are JSON too: `400` not an address, `404` private address or nothing known about it, `429` more than 120
 requests a minute from one address (`retry-after: 60`), `503` the table is still loading. Every answer allows
 any origin (CORS), so a web page can call it.
 
 [net-merge](https://github.com/net-merge/net-merge) and RoutEngine use it to show each network adapter's provider.
+
+**Free for everyone.** If you use it in a business, a paid product or for a lot of traffic, please support it with a
+donation: [Ko-fi](https://ko-fi.com/champdev) or [GitHub Sponsors](https://github.com/sponsors/rohit267). It pays
+for the server and keeps the API free.
 
 ## Privacy
 

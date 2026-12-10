@@ -26,6 +26,7 @@ const headers = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "x-data-source": ATTRIBUTION,
+  link: '<https://ko-fi.com/champdev>; rel="payment"', // free for everyone; a business using it is asked to donate
 };
 const reply = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { ...headers, ...extra } });

@@ -3,9 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clientAddr } from "../src/client";
-import { Data, sources } from "../src/data";
+import { Data, Kept, sources } from "../src/data";
 import { handler } from "../src/server";
-import { IspTable, isPublic, parseAddr, providerName, shortName } from "../src/table";
+import { CountryTable, IspTable, isPublic, parseAddr, providerName, shortName } from "../src/table";
 
 const CSV = [
   '1.0.0.0,1.0.0.255,13335,"Cloudflare, Inc."',
@@ -16,7 +16,15 @@ const CSV = [
   "73.0.0.0,73.255.255.255,7922,COMCAST-7922",
 ].join("\n");
 
-const data = (csv = CSV) => Object.assign(new Data(""), { table: IspTable.parse(csv), loadedAt: Date.UTC(2026, 11, 1) });
+const COUNTRIES = ["0.0.0.0,0.255.255.255,ZZ", "1.0.0.0,1.0.0.255,AU", "49.32.0.0,49.47.255.255,IN", "59.144.0.0,59.145.255.255,IN", "5.0.0.0,5.0.0.255,DE", "2401:4900::,2401:4900:ffff:ffff:ffff:ffff:ffff:ffff,IN"].join("\n");
+
+function data(): Data {
+  const d = new Data("");
+  d.asn.table = IspTable.parse(CSV);
+  d.asn.loadedAt = Date.UTC(2026, 11, 1);
+  d.country.table = CountryTable.parse(COUNTRIES);
+  return d;
+}
 
 describe("addresses", () => {
   test("parses IPv4, IPv6 and mapped forms, and refuses the rest", () => {
@@ -49,6 +57,13 @@ describe("table", () => {
     expect(u.lookup(parseAddr("59.144.1.1")!)?.asn).toBe(9498);
     expect(u.lookup(parseAddr("1.0.0.7")!)?.asn).toBe(13335);
   });
+  test("countries, with their English names", () => {
+    const c = CountryTable.parse(COUNTRIES);
+    expect(c.lookup(parseAddr("49.36.1.2")!)).toEqual({ code: "IN", name: "India" });
+    expect(c.lookup(parseAddr("1.0.0.1")!)).toEqual({ code: "AU", name: "Australia" });
+    expect(c.lookup(parseAddr("2401:4900:21::5")!)?.code).toBe("IN");
+    expect(c.lookup(parseAddr("0.1.2.3")!)).toBeNull(); // ZZ: unknown
+  });
   test("names", () => {
     expect(providerName("BBIL-AP Bharti Airtel Ltd., IN")).toBe("Bharti Airtel Ltd.");
     expect(providerName("Ab\u202ec\nd")).toBe("Abcd");
@@ -72,9 +87,10 @@ describe("http", () => {
 
   test("the caller's own provider, and any address", async () => {
     const h = handler({ data: data(), trustProxy: false });
-    expect(await get(h, "/").json()).toEqual({ ip: "49.36.1.2", asn: 55836, name: "Reliance Jio Infocomm Limited", short: "Jio" });
+    expect(await get(h, "/").json()).toEqual({ ip: "49.36.1.2", asn: 55836, name: "Reliance Jio Infocomm Limited", short: "Jio", country: "IN", country_name: "India" });
+    expect(await get(h, "/5.0.0.1").json()).toEqual({ ip: "5.0.0.1", asn: null, name: null, short: null, country: "DE", country_name: "Germany" });
     expect(await get(h, "/59.144.1.1").json()).toMatchObject({ asn: 9498, short: "Airtel" });
-    expect(await get(h, "/2401:4900:21::5").json()).toMatchObject({ ip: "2401:4900:21::5", asn: 45609 });
+    expect(await get(h, "/2401:4900:21::5").json()).toMatchObject({ ip: "2401:4900:21::5", asn: 45609, country: "IN" });
     const r = get(h, "/");
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
     expect(r.headers.get("x-data-source")).toContain("DB-IP");
@@ -86,6 +102,7 @@ describe("http", () => {
     expect(get(h, "/1.0.1.0").status).toBe(404);
     expect(get(h, "/", "49.36.1.2", { method: "POST" }).status).toBe(405);
     expect(handler({ data: new Data(""), trustProxy: false })(new Request("http://x/8.8.8.8"), "49.36.1.2").status).toBe(503);
+    expect(get(h, "/9.9.9.9").status).toBe(404); // nothing known
     expect(get(h, "/healthz").status).toBe(200);
   });
   test("rate limit per client", () => {
@@ -98,7 +115,8 @@ describe("http", () => {
 
 describe("data", () => {
   test("this month's file, then last month's", () => {
-    expect(sources(Date.UTC(2027, 0, 3))).toEqual([
+    expect(sources("country", Date.UTC(2027, 0, 3))[0]).toBe("https://download.db-ip.com/free/dbip-country-lite-2027-01.csv.gz");
+    expect(sources("asn", Date.UTC(2027, 0, 3))).toEqual([
       "https://download.db-ip.com/free/dbip-asn-lite-2027-01.csv.gz",
       "https://download.db-ip.com/free/dbip-asn-lite-2026-12.csv.gz",
     ]);
@@ -109,7 +127,7 @@ describe("data", () => {
     let body = Bun.gzipSync(new TextEncoder().encode(big));
     let asked: string[] = [];
     const fake = (async (url: string) => (asked.push(url), asked.length === 1 ? new Response("", { status: 404 }) : new Response(body))) as unknown as typeof fetch;
-    const d = new Data(dir, fake);
+    const d = new Kept("asn", IspTable.parse, dir, fake);
     await d.refresh();
     expect(asked.length).toBe(2); // this month's was not out yet: last month's
     expect(d.table.lookup(parseAddr("11.0.5.9")!)?.asn).toBe(105);
@@ -119,6 +137,6 @@ describe("data", () => {
     body = Bun.gzipSync(new TextEncoder().encode("garbage"));
     await d.refresh(Date.now() + 8 * 24 * 3600 * 1000);
     expect(d.table.lookup(parseAddr("11.0.5.9")!)?.asn).toBe(105);
-    expect(new Data(dir, fake).table.lookup(parseAddr("11.0.5.9")!)?.asn).toBe(105);
+    expect(new Kept("asn", IspTable.parse, dir, fake).table.lookup(parseAddr("11.0.5.9")!)?.asn).toBe(105);
   });
 });

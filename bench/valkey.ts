@@ -17,11 +17,11 @@ Bun.serve({
     const hit = await valkey.get("isp:" + ip);
     if (hit) return new Response(hit, json);
     const a = parseAddr(ip);
-    const isp = a && data.table.lookup(a);
+    const isp = a && data.asn.table.lookup(a);
     if (!isp) return new Response('{"error":"unknown"}', { status: 404, ...json });
     const body = JSON.stringify({ ip, asn: isp.asn, name: isp.name, short: isp.short });
     await valkey.send("SET", ["isp:" + ip, body, "EX", "3600"]);
     return new Response(body, json);
   },
 });
-console.log(`valkey variant on :${process.env.PORT || 18081}, ${data.table.size} ranges`);
+console.log(`valkey variant on :${process.env.PORT || 18081}, ${data.asn.table.size} ranges`);

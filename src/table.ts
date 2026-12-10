@@ -1,6 +1,5 @@
-// The address-to-provider table: DB-IP's "IP to ASN Lite" (https://db-ip.com, CC BY 4.0), one CSV line per routed
-// range, `start,end,AS-number,"organisation"`, sorted by address, IPv4 first. Lookups are a binary search over typed
-// arrays; IPv6 is kept by its top 64 bits, since providers get /48 or larger.
+// The address tables: DB-IP's "IP to ASN Lite" and "IP to Country Lite" (https://db-ip.com, CC BY 4.0), CSV files of
+// address ranges sorted by address, IPv4 first, IPv6 after.
 
 export interface Isp {
   asn: number;
@@ -54,23 +53,27 @@ export function isPublic(a: Addr): boolean {
   return (top & 0xe000) === 0x2000; // global unicast is 2000::/3
 }
 
-export class IspTable {
+/**
+ * Sorted address ranges, each with a value index. IPv6 is kept by its top 64 bits: networks get /48 or larger.
+ * Lookups are a binary search over typed arrays.
+ */
+class Ranges {
   private v4s = new Uint32Array(0);
   private v4e = new Uint32Array(0);
   private v4i = new Uint32Array(0);
   private v6s = new BigUint64Array(0);
   private v6e = new BigUint64Array(0);
   private v6i = new Uint32Array(0);
-  private isps: Isp[] = [];
 
   get size(): number {
     return this.v4s.length + this.v6s.length;
   }
 
-  /** Reads the CSV text. Unrouted ranges (AS 0) are left out; out-of-order lines are sorted. */
-  static parse(text: string): IspTable {
-    const t = new IspTable();
-    const byAsn = new Map<number, number>();
+  /**
+   * Reads CSV lines `start,end,rest`. value turns rest into an index, or -1 to leave the line out. Lines out of order
+   * are sorted (DB-IP's files come sorted).
+   */
+  static parse(text: string, value: (rest: string) => number): Ranges {
     const s4: number[] = [], e4: number[] = [], i4: number[] = [];
     const s6: bigint[] = [], e6: bigint[] = [], i6: number[] = [];
     let from = 0;
@@ -79,55 +82,120 @@ export class IspTable {
       if (to < 0) to = text.length;
       const line = text.slice(from, to);
       from = to + 1;
-      const c1 = line.indexOf(","), c2 = line.indexOf(",", c1 + 1), c3 = line.indexOf(",", c2 + 1);
-      if (c1 < 0 || c2 < 0 || c3 < 0) continue;
-      const asn = Number(line.slice(c2 + 1, c3));
-      if (!asn) continue;
+      const c1 = line.indexOf(","), c2 = line.indexOf(",", c1 + 1);
+      if (c1 < 0 || c2 < 0) continue;
+      const i = value(line.slice(c2 + 1));
+      if (i < 0) continue;
       const a = parseAddr(line.slice(0, c1)), b = parseAddr(line.slice(c1 + 1, c2));
       if (!a || !b || a.v !== b.v) continue;
-      let i = byAsn.get(asn);
-      if (i === undefined) {
-        i = t.isps.length;
-        byAsn.set(asn, i);
-        const name = providerName(line.slice(c3 + 1).trim().replace(/^"(.*)"$/, "$1").replaceAll('""', '"'));
-        t.isps.push({ asn, name, short: shortName(name) });
-      }
-      if (a.v === 4) {
-        s4.push(Number(a.n)), e4.push(Number(b.n)), i4.push(i);
-      } else {
-        s6.push(a.n >> 64n), e6.push(b.n >> 64n), i6.push(i);
-      }
+      if (a.v === 4) s4.push(Number(a.n)), e4.push(Number(b.n)), i4.push(i);
+      else s6.push(a.n >> 64n), e6.push(b.n >> 64n), i6.push(i);
     }
     const order = <T extends number | bigint>(s: T[]) => {
       const ix = s.map((_, k) => k);
       for (let k = 1; k < s.length; k++) if (s[k] < s[k - 1]) return ix.sort((x, y) => (s[x] < s[y] ? -1 : s[x] > s[y] ? 1 : 0));
-      return ix; // the file comes sorted: nothing to do
+      return ix;
     };
-    const o4 = order(s4), o6 = order(s6);
-    t.v4s = Uint32Array.from(o4, (k) => s4[k]);
-    t.v4e = Uint32Array.from(o4, (k) => e4[k]);
-    t.v4i = Uint32Array.from(o4, (k) => i4[k]);
-    t.v6s = BigUint64Array.from(o6, (k) => s6[k]);
-    t.v6e = BigUint64Array.from(o6, (k) => e6[k]);
-    t.v6i = Uint32Array.from(o6, (k) => i6[k]);
+    const r = new Ranges(), o4 = order(s4), o6 = order(s6);
+    r.v4s = Uint32Array.from(o4, (k) => s4[k]);
+    r.v4e = Uint32Array.from(o4, (k) => e4[k]);
+    r.v4i = Uint32Array.from(o4, (k) => i4[k]);
+    r.v6s = BigUint64Array.from(o6, (k) => s6[k]);
+    r.v6e = BigUint64Array.from(o6, (k) => e6[k]);
+    r.v6i = Uint32Array.from(o6, (k) => i6[k]);
+    return r;
+  }
+
+  /** The value index of the range holding a, or -1. */
+  find(a: Addr): number {
+    return a.v === 4 ? search(this.v4s, this.v4e, this.v4i, Number(a.n)) : search(this.v6s, this.v6e, this.v6i, a.n >> 64n);
+  }
+}
+
+function search<T extends number | bigint>(starts: ArrayLike<T>, ends: ArrayLike<T>, idx: Uint32Array, x: T): number {
+  let lo = 0, hi = starts.length - 1, at = -1;
+  while (lo <= hi) { // the last range that starts at or before x
+    const mid = (lo + hi) >> 1;
+    if (starts[mid] <= x) {
+      at = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return at >= 0 && x <= ends[at] ? idx[at] : -1;
+}
+
+/** DB-IP's IP to ASN Lite: `start,end,AS-number,"organisation"`. Unrouted ranges (AS 0) are left out. */
+export class IspTable {
+  private ranges = new Ranges();
+  private isps: Isp[] = [];
+
+  get size(): number {
+    return this.ranges.size;
+  }
+
+  static parse(text: string): IspTable {
+    const t = new IspTable(), byAsn = new Map<number, number>();
+    t.ranges = Ranges.parse(text, (rest) => {
+      const c = rest.indexOf(",");
+      const asn = Number(c < 0 ? rest : rest.slice(0, c));
+      if (!asn) return -1;
+      let i = byAsn.get(asn);
+      if (i === undefined) {
+        i = t.isps.length;
+        byAsn.set(asn, i);
+        const name = providerName(rest.slice(c + 1).trim().replace(/^"(.*)"$/, "$1").replaceAll('""', '"'));
+        t.isps.push({ asn, name, short: shortName(name) });
+      }
+      return i;
+    });
     return t;
   }
 
   lookup(a: Addr): Isp | null {
-    if (a.v === 4) return this.find(this.v4s, this.v4e, this.v4i, Number(a.n));
-    return this.find(this.v6s, this.v6e, this.v6i, a.n >> 64n);
+    const i = this.ranges.find(a);
+    return i < 0 ? null : this.isps[i];
+  }
+}
+
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+export interface Country {
+  code: string; // ISO 3166-1 alpha-2: "IN"
+  name: string; // "India"
+}
+
+/** DB-IP's IP to Country Lite: `start,end,country-code`. ZZ (unknown) is left out. */
+export class CountryTable {
+  private ranges = new Ranges();
+  private countries: Country[] = [];
+
+  get size(): number {
+    return this.ranges.size;
   }
 
-  private find<T extends number | bigint>(starts: ArrayLike<T>, ends: ArrayLike<T>, idx: Uint32Array, x: T): Isp | null {
-    let lo = 0, hi = starts.length - 1, at = -1;
-    while (lo <= hi) { // the last range that starts at or before x
-      const mid = (lo + hi) >> 1;
-      if (starts[mid] <= x) {
-        at = mid;
-        lo = mid + 1;
-      } else hi = mid - 1;
-    }
-    return at >= 0 && x <= ends[at] ? this.isps[idx[at]] : null;
+  static parse(text: string): CountryTable {
+    const t = new CountryTable(), byCode = new Map<string, number>();
+    t.ranges = Ranges.parse(text, (rest) => {
+      const code = rest.trim().toUpperCase();
+      if (!/^[A-Z]{2}$/.test(code) || code === "ZZ") return -1;
+      let i = byCode.get(code);
+      if (i === undefined) {
+        i = t.countries.length;
+        byCode.set(code, i);
+        let name = code;
+        try {
+          name = regionNames.of(code) ?? code;
+        } catch {} // a code Intl does not know keeps the code as its name
+        t.countries.push({ code, name });
+      }
+      return i;
+    });
+    return t;
+  }
+
+  lookup(a: Addr): Country | null {
+    const i = this.ranges.find(a);
+    return i < 0 ? null : this.countries[i];
   }
 }
 

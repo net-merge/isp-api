@@ -1,23 +1,26 @@
 # isp-api
 
-Which internet provider (ISP) an IP address belongs to. Free, no key, no sign-up, no logs. Open source (MIT).
+Which internet provider (ISP) and country an IP address (IPv4 or IPv6) belongs to. Free, no key, no sign-up, no
+logs. Open source (MIT).
 
 ```
 $ curl https://isp-api.net-merge.org/
-{"ip":"49.36.1.2","asn":55836,"name":"Reliance Jio Infocomm Limited","short":"Jio"}
+{"ip":"49.36.1.2","asn":55836,"name":"Reliance Jio Infocomm Limited","short":"Jio","country":"IN","country_name":"India"}
 
-$ curl https://isp-api.net-merge.org/2401:4900:21::5
-{"ip":"2401:4900:21::5","asn":45609,"name":"Bharti Airtel Limited","short":"Airtel"}
+$ curl https://isp-api.net-merge.org/2a00:1450:4001:80b::200e
+{"ip":"2a00:1450:4001:80b::200e","asn":15169,"name":"Google LLC","short":"Google","country":"DE","country_name":"Germany"}
 ```
 
 | Request | Answer |
 |---|---|
 | `GET /` | the provider of the address asking |
 | `GET /<IPv4 or IPv6>` | the provider of that address |
-| `GET /healthz` | `{"ok":true,"ranges":489858,"updated":"2026-12-10"}` |
+| `GET /healthz` | `{"ok":true,"ranges":489858,"countries":711225,"updated":"2026-12-10"}` |
 
-Fields: `asn` (the network's AS number), `name` (the registered organisation), `short` (the name people use).
-Errors are JSON too: `400` not an address, `404` private address or no provider known, `429` more than 120
+Fields: `asn` (the network's AS number), `name` (the registered organisation), `short` (the name people use),
+`country` (ISO 3166 code) and `country_name` (in English). A field nobody knows is `null`. IPv6 works the same way:
+ask over IPv6, or put an IPv6 address in the path. The location is the country only; city-level data is not offered.
+Errors are JSON too: `400` not an address, `404` private address or nothing known about it, `429` more than 120
 requests a minute from one address (`retry-after: 60`), `503` the table is still loading. Every answer allows
 any origin (CORS), so a web page can call it.
 
@@ -33,8 +36,9 @@ any origin (CORS), so a web page can call it.
 
 ## Data
 
-[IP to ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) by [DB-IP.com](https://db-ip.com), licensed
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). DB-IP publishes it monthly; the server checks every hour
+[IP to ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) and
+[IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) by [DB-IP.com](https://db-ip.com), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). DB-IP publishes them monthly; the server checks every hour
 and downloads a new file once its copy is a week old. Every answer carries an `x-data-source` header with this
 credit.
 
@@ -52,7 +56,7 @@ PORT=8080 DATA_DIR=./data bun src/server.ts
 |---|---|---|
 | `PORT` | `8080` | where to listen |
 | `HOST` | `0.0.0.0` | |
-| `DATA_DIR` | `./data` | where the downloaded table is kept between restarts |
+| `DATA_DIR` | `./data` | where the downloaded tables are kept between restarts |
 | `TRUST_PROXY` | off | `1` behind Cloudflare and a reverse proxy: the client is found by walking `X-Forwarded-For` back across Cloudflare's and private ranges |
 | `PER_MINUTE` | `120` | requests per client address (IPv6: per /64) per minute |
 

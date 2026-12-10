@@ -22,8 +22,8 @@ $ curl https://isp-api.net-merge.org/2a00:1450:4001:80b::200e
 Fields: `asn` (the network's AS number), `name` (the registered organisation), `short` (the name people use),
 `country` (ISO 3166 code), `country_name` (in English), and `region`, `city`, `latitude`, `longitude`: where the
 network is, to city level, not where a person is. A field nobody knows is `null`; city fields are `null` for the
-first minute after a start while that table loads. IPv6 addresses work the same way
-in the path. The service itself is reachable over IPv4 only for now, so `GET /` answers for your IPv4 address.
+first minute after a start while that table loads. IPv6 works the same way: `GET /`
+answers for the address you connect with, IPv4 or IPv6, and any IPv6 address can be put in the path.
 Errors are JSON too: `400` not an address, `404` private address or nothing known about it, `429` more than 120
 requests a minute from one address (`retry-after: 60`), `503` the table is still loading. Every answer allows
 any origin (CORS), so a web page can call it.
@@ -39,8 +39,9 @@ for the server and keeps the API free.
 - Nothing is logged or stored. An address is looked up in memory and forgotten; the only thing kept per address
   is a request count for the current minute, for the rate limit, and that is dropped every minute.
 - No cookies, no analytics, no third-party calls per request.
-- No CDN or proxy service in between: `isp-api.net-merge.org` points straight at our own server, so no one else
-  sees who asks.
+- Requests reach our server through Cloudflare, which gives the service IPv6 and handles the connection under
+  [its privacy policy](https://www.cloudflare.com/privacypolicy/). The server reads your address only from
+  Cloudflare's header, and only when the request really came through Cloudflare.
 
 ## Data
 

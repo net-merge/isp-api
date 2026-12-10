@@ -127,6 +127,8 @@ describe("client address", () => {
   test("behind Cloudflare and a proxy: the first address that is not ours", () => {
     expect(clientAddr("6.6.6.6, 49.36.1.2, 162.158.1.1", "6.6.6.6", "10.0.0.2", true)).toEqual(parseAddr("49.36.1.2"));
     expect(clientAddr(null, "49.36.1.2", "162.158.1.1", true)).toEqual(parseAddr("49.36.1.2")); // via Cloudflare only
+    // IPv6 visitor: Cloudflare reaches us over IPv4, the reverse proxy writes Cloudflare's address
+    expect(clientAddr("172.70.1.1", "2603:c024::1", "10.0.1.15", true)).toEqual(parseAddr("2603:c024::1"));
     expect(clientAddr(null, "49.36.1.2", "10.0.0.2", true)).toEqual(parseAddr("10.0.0.2")); // no Cloudflare in the chain: header ignored
     expect(clientAddr("49.36.1.2", null, "8.8.8.8", false)).toEqual(parseAddr("8.8.8.8")); // no proxy: the connection
   });

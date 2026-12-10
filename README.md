@@ -58,8 +58,20 @@ PORT=8080 DATA_DIR=./data bun src/server.ts
 
 Or with Docker: `docker build -t isp-api . && docker run -p 8080:8080 -v isp-api-data:/data isp-api`.
 
-Speed: about 89,000 requests a second on a laptop (Apple M-series, `wrk -c64`), 0.7 ms each. It uses about
-250 MB of memory, most of it left over from reading the 40 MB table.
+## Speed
+
+Every lookup is a binary search in memory, so there is no cache: there is nothing slower to put one in front of.
+
+| Machine | Test (`wrk -t4 -c64 -d15s`) | Requests a second | Latency |
+|---|---|---|---|
+| Apple M-series laptop | one address | 89,000 | 0.7 ms |
+| oracle-hyd (4 ARM cores, shared with ~30 other services, wrk on the same machine) | one address | 17,800 | 3.6 ms |
+| same | random addresses | 18,200 | 3.5 ms |
+| same, with a Valkey cache in front (`bench/valkey.ts`) | one address, every request a cache hit | 17,800 | 3.6 ms |
+| same, with a Valkey cache in front | random addresses, mostly misses | 12,100 | 5.3 ms |
+
+A Valkey or Redis cache gains nothing when it hits and costs a third of the speed when it misses. Memory: about
+100 MB on Linux, with the whole table loaded (2026-12-10).
 
 ## License
 

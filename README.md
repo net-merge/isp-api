@@ -28,7 +28,8 @@ any origin (CORS), so a web page can call it.
 - Nothing is logged or stored. An address is looked up in memory and forgotten; the only thing kept per address
   is a request count for the current minute, for the rate limit, and that is dropped every minute.
 - No cookies, no analytics, no third-party calls per request.
-- The service runs behind Cloudflare, which carries the request (see Cloudflare's privacy policy).
+- No CDN or proxy service in between: `isp-api.net-merge.org` points straight at our own server, so no one else
+  sees who asks.
 
 ## Data
 
